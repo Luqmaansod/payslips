@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Payslip Processor Pro</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <style>
+        :root { --blue: #2563eb; --bg: #f8fafc; --border: #e2e8f0; }
+        body { font-family: system-ui; background: var(--bg); margin: 0; display: flex; height: 100vh; }
+        .sidebar { width: 300px; background: white; border-right: 1px solid var(--border); padding: 20px; display: flex; flex-direction: column; gap: 15px; }
+        .main { flex: 1; padding: 40px; overflow-y: auto; }
+        .card { background: white; border: 1px solid var(--border); padding: 20px; border-radius: 12px; margin-bottom: 20px; }
+        .dropzone { border: 2px dashed var(--border); padding: 30px; text-align: center; cursor: pointer; border-radius: 8px; transition: 0.2s; }
+        .dropzone:hover { border-color: var(--blue); background: #eff6ff; }
+        .btn { background: var(--blue); color: white; border: none; padding: 10px 20px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+        .btn-outline { background: white; color: #64748b; border: 1px solid var(--border); }
+        .token { cursor: pointer; padding: 2px 4px; border-radius: 3px; }
+        .token:hover { background: #dbeafe; color: var(--blue); }
+        .mapping-active { background: #fef08a !important; outline: 2px solid #eab308; }
+        #text-preview { font-family: monospace; white-space: pre; background: #1e293b; color: #f8fafc; padding: 20px; border-radius: 8px; max-height: 400px; overflow: auto; line-height: 1.6; }
+    </style>
+</head>
+<body>
+
+<div class="sidebar">
+    <h2>Payslip Processor</h2>
+    <p style="font-size: 0.8em; color: #64748b;">Split, Rename & Match</p>
+    <hr>
+    <div class="dropzone" onclick="document.getElementById('pdf-input').click()">
+        <strong>1. Upload Master PDF</strong>
+        <input type="file" id="pdf-input" hidden accept=".pdf">
+    </div>
+    <div class="dropzone" onclick="document.getElementById('xl-input').click()">
+        <strong>2. Upload Employee Excel</strong>
+        <input type="file" id="xl-input" hidden accept=".xlsx,.xls">
+    </div>
+    <button class="btn" style="width: 100%;" onclick="processAll()">3. Process & Download</button>
+</div>
+
+<div class="main">
+    <div class="card">
+        <h3>Field Mapping</h3>
+        <p>Click a word in the preview below to map it to a field.</p>
+        <div style="display: flex; gap: 10px; margin-bottom: 15px;">
+            <button class="btn btn-outline" id="btn-id" onclick="setTarget('id')">Map ID</button>
+            <button class="btn btn-outline" id="btn-name" onclick="setTarget('name')">Map Surname</button>
+            <button class="btn btn-outline" id="btn-period" onclick="setTarget('period')">Map Period</button>
+        </div>
+        <div id="text-preview">Upload a PDF to see preview...</div>
+    </div>
+</div>
+
+<script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    let state = {
+        pdfDoc: null,
+        pdfBytes: null,
+        excelData: [],
+        mappings: { id: null, name: null, period: null },
+        currentTarget: null,
+        tokens: []
+    };
+
+    // 1. Handle PDF Upload & Preview
+    document.getElementById('pdf-input').onchange = async (e) => {
+        const file = e.target.files[0];
+        state.pdfBytes = await file.arrayBuffer();
+        const loadingTask = pdfjsLib.getDocument({data: state.pdfBytes});
+        state.pdfDoc = await loadingTask.promise;
+        
+        // Preview Page 1
+        const page = await state.pdfDoc.getPage(1);
+        const textContent = await page.getTextContent();
+        renderPreview(textContent.items);
+    };
+
+    function renderPreview(items) {
+        const container = document.getElementById('text-preview');
+        container.innerHTML = '';
+        state.tokens = items;
+
+        items.forEach((item, idx) => {
+            const span = document.createElement('span');
+            span.className = 'token';
+            span.textContent = item.str + (item.hasEOL ? '\n' : ' ');
+            span.onclick = () => selectToken(item, idx);
+            container.appendChild(span);
+        });
+    }
+
+    // 2. Mapping Logic
+    function setTarget(type) {
+        state.currentTarget = type;
+        document.querySelectorAll('.btn-outline').forEach(b => b.style.borderColor = '#e2e8f0');
+        document.getElementById('btn-' + type).style.borderColor = 'var(--blue)';
+    }
+
+    function selectToken(item, idx) {
+        if (!state.currentTarget) return alert("Select a field (ID, Name, or Period) first!");
+        
+        state.mappings[state.currentTarget] = {
+            text: item.str.trim(),
+            y: item.transform[5], // Vertical coordinate
+            x: item.transform[4]  // Horizontal coordinate
+        };
+
+        document.getElementById('btn-' + state.currentTarget).innerText = `Mapped: ${item.str.trim()}`;
+        state.currentTarget = null;
+    }
+
+    // 3. Handle Excel
+    document.getElementById('xl-input').onchange = async (e) => {
+        const data = await e.target.files[0].arrayBuffer();
+        const workbook = XLSX.read(data);
+        state.excelData = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
+        alert("Excel loaded: " + state.excelData.length + " rows found.");
+    };
+
+    // 4. Core Processing Engine
+    async function processAll() {
+        if (!state.pdfBytes || !state.mappings.id) return alert("Missing PDF or ID mapping!");
+
+        const zip = new JSZip();
+        const srcDoc = await PDFLib.PDFDocument.load(state.pdfBytes);
+        const totalPages = state.pdfDoc.numPages;
+
+        for (let i = 1; i <= totalPages; i++) {
+            const page = await state.pdfDoc.getPage(i);
+            const text = await page.getTextContent();
+            
+            // Find data based on Y-coordinate proximity
+            const empId = findTextByY(text.items, state.mappings.id.y);
+            const empName = findTextByY(text.items, state.mappings.name.y);
+            
+            // Excel Lookup
+            const excelRow = state.excelData.find(row => String(Object.values(row)).includes(empId)) || {};
+            const fileName = `${empId}_${empName}_${excelRow['Department'] || 'General'}.pdf`.replace(/[/\\?%*:|"<>]/g, '-');
+
+            // Extract single page
+            const newDoc = await PDFLib.PDFDocument.create();
+            const [copiedPage] = await newDoc.copyPages(srcDoc, [i - 1]);
+            newDoc.addPage(copiedPage);
+            const pdfBytes = await newDoc.save();
+            
+            zip.file(fileName, pdfBytes);
+        }
+
+        const content = await zip.generateAsync({type: "blob"});
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(content);
+        link.download = "processed_payslips.zip";
+        link.click();
+    }
+
+    function findTextByY(items, targetY) {
+        // Look for text within 5 pixels of the original Y coordinate
+        const match = items.find(item => Math.abs(item.transform[5] - targetY) < 5);
+        return match ? match.str.trim() : "Unknown";
+    }
+</script>
+
+</body>
+</html>
